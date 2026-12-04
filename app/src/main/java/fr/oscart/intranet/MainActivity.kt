@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Html
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -43,8 +44,17 @@ class MainActivity : Activity() {
     private lateinit var dayStrip: LinearLayout
     private lateinit var list: LinearLayout
 
-    private var loginTried = false
+    // Cartes d'aperçu Planning (Prochain cours + Volume horaire)
+    private lateinit var nextCourseTitleTv: TextView
+    private lateinit var nextCourseMetaTv: TextView
+    private lateinit var dayHoursValTv: TextView
+    private lateinit var weekHoursValTv: TextView
+
+    // Anti-boucle connexion auto (max 2 tentatives sur 15s)
+    private var loginAttemptCount = 0
+    private var loginAttemptWindowStart = 0L
     private var afterLogin: (() -> Unit)? = null
+
     private lateinit var notes: LinearLayout
     private lateinit var notesList: LinearLayout
     private var weekOffset = 0
@@ -59,6 +69,7 @@ class MainActivity : Activity() {
     private class Event(
         val debut: String,
         val fin: String,
+        val dateKey: String,
         val titre: String,
         val teacher: String,
         val room: String,
@@ -80,7 +91,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // ---- WebView (connexion)
+        // ---- WebView (connexion automatique & SSO)
         web = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
@@ -96,13 +107,14 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
                 val onLogin = url.contains("/login", ignoreCase = true)
-                if (onLogin && !loginTried) {
-                    val email = prefs().getString("email", null) ?: return
-                    loginTried = true
-                    view.evaluateJavascript(autoLoginJs(email), null)
-                }
-                if (!onLogin) {
-                    loginTried = false
+                if (onLogin) {
+                    val email = prefs().getString("email", null)?.trim()
+                    if (!email.isNullOrEmpty() && canAutoLoginNow()) {
+                        recordAutoLoginAttempt()
+                        view.evaluateJavascript(autoLoginJs(email), null)
+                    }
+                } else {
+                    resetAutoLoginAttempts()
                     val f = afterLogin
                     if (f != null) {
                         afterLogin = null
@@ -165,10 +177,69 @@ class MainActivity : Activity() {
         titleRow.addView(todayChip)
         headerBox.addView(titleRow)
 
+        // ---- Bandeau d'aperçu rapide (Prochain cours & Volume horaire)
+        val infoStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(14), 0, dp(2))
+        }
+
+        fun makeInfoPill(label: String, isFirst: Boolean): Triple<LinearLayout, TextView, TextView> {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (isFirst) marginEnd = dp(8)
+                }
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#18181D"))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.argb(18, 255, 255, 255))
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = label.uppercase(Locale.FRENCH)
+                setTextColor(Color.parseColor("#9CA3AF"))
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+            })
+            val mainTv = TextView(this).apply {
+                text = "—"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, dp(2))
+            }
+            val subTv = TextView(this).apply {
+                text = "—"
+                setTextColor(Color.parseColor("#22C55E"))
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            card.addView(mainTv)
+            card.addView(subTv)
+            return Triple(card, mainTv, subTv)
+        }
+
+        val (pillNext, nextTitle, nextMeta) = makeInfoPill("Prochain cours", true)
+        nextCourseTitleTv = nextTitle
+        nextCourseMetaTv = nextMeta
+
+        val (pillHours, dayHrs, weekHrs) = makeInfoPill("Volume du jour", false)
+        dayHoursValTv = dayHrs
+        weekHoursValTv = weekHrs
+
+        infoStrip.addView(pillNext)
+        infoStrip.addView(pillHours)
+        headerBox.addView(infoStrip)
+
         val monthNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(16), 0, dp(10))
+            setPadding(0, dp(14), 0, dp(10))
         }
         fun navArrow(sym: String, delta: Int) = TextView(this).apply {
             text = sym
@@ -276,7 +347,37 @@ class MainActivity : Activity() {
         setContentView(root)
 
         selectedDayIdx = defaultTodayIndex()
-        if (prefs().getString("email", null) == null) askEmail() else showPlanning()
+        if (prefs().getString("email", null).isNullOrBlank()) askEmail() else showPlanning()
+    }
+
+    private fun canAutoLoginNow(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - loginAttemptWindowStart > 15_000L) return true
+        return loginAttemptCount < 2
+    }
+
+    private fun recordAutoLoginAttempt() {
+        val now = System.currentTimeMillis()
+        if (now - loginAttemptWindowStart > 15_000L) {
+            loginAttemptWindowStart = now
+            loginAttemptCount = 1
+        } else {
+            loginAttemptCount++
+        }
+    }
+
+    private fun resetAutoLoginAttempts() {
+        loginAttemptCount = 0
+        loginAttemptWindowStart = 0L
+    }
+
+    private fun triggerReconnect(onDone: () -> Unit) {
+        afterLogin = onDone
+        resetAutoLoginAttempts()
+        planning.visibility = View.GONE
+        notes.visibility = View.GONE
+        web.visibility = View.VISIBLE
+        web.loadUrl("$base/login")
     }
 
     private fun defaultTodayIndex(): Int {
@@ -305,6 +406,13 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun prefs() = getSharedPreferences("intranet", MODE_PRIVATE)
 
+    private fun formatDuration(mins: Int): String {
+        val h = mins / 60
+        val m = mins % 60
+        if (h == 0) return "$m min"
+        return if (m == 0) "${h}h" else "${h}h${String.format(Locale.US, "%02d", m)}"
+    }
+
     private fun showPlanning() {
         web.visibility = View.GONE
         notes.visibility = View.GONE
@@ -328,12 +436,17 @@ class MainActivity : Activity() {
         val monthFmt = SimpleDateFormat("MMMM yyyy", Locale.FRENCH)
         monthLabel.text = monthFmt.format(monday.time).replaceFirstChar { it.uppercase() }
 
-        val placeholderDays = (0..5).map { i ->
+        val weekDates = (0..5).map { i ->
             val d = monday.clone() as Calendar
             d.add(Calendar.DAY_OF_MONTH, i)
-            Pair(d, emptyList<Event>())
+            d
         }
-        renderDayStrip(placeholderDays)
+        renderDayStrip(weekDates.map { Pair(it, emptyList()) })
+
+        nextCourseTitleTv.text = "Chargement..."
+        nextCourseMetaTv.text = "—"
+        dayHoursValTv.text = "—"
+        weekHoursValTv.text = "Semaine : —"
 
         list.removeAllViews()
         list.addView(TextView(this).apply {
@@ -345,26 +458,38 @@ class MainActivity : Activity() {
 
         Thread {
             try {
+                // Requête large (dimanche -> lundi suivant) puis classement strict par date réelle (o.Debut.substring(0, 10))
+                val fetchStart = monday.clone() as Calendar
+                fetchStart.add(Calendar.DAY_OF_MONTH, -1)
                 val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.000'Z'", Locale.US)
                 utc.timeZone = TimeZone.getTimeZone("UTC")
-                val days = ArrayList<Pair<Calendar, List<Event>>>()
-                for (i in 0..5) {
-                    val d = monday.clone() as Calendar
-                    d.add(Calendar.DAY_OF_MONTH, i)
-                    days.add(Pair(d, fetchDay(utc.format(d.time))))
+                val rawEvents = fetchRange(utc.format(fetchStart.time), 8)
+
+                // Dédoublonnage strict
+                val seen = HashSet<String>()
+                val uniqueEvents = rawEvents.filter { ev ->
+                    val key = "${ev.debut}|${ev.fin}|${ev.titre}"
+                    seen.add(key)
                 }
+
+                val localDateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val days = weekDates.map { cal ->
+                    val dayKey = localDateFmt.format(cal.time)
+                    val dayEvents = uniqueEvents
+                        .filter { it.dateKey == dayKey }
+                        .sortedBy { it.debut }
+                    Pair(cal, dayEvents)
+                }
+
                 runOnUiThread {
                     currentDays = days
                     renderDayStrip(days)
                     renderSelectedDay()
+                    updatePlanningInsights()
                 }
             } catch (e: AuthException) {
                 runOnUiThread {
-                    afterLogin = { showPlanning() }
-                    loginTried = false
-                    planning.visibility = View.GONE
-                    web.visibility = View.VISIBLE
-                    web.loadUrl("$base/Calendar")
+                    triggerReconnect { showPlanning() }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -377,6 +502,42 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun updatePlanningInsights() {
+        if (currentDays.isEmpty()) return
+        val nowFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+        val nowStr = nowFmt.format(Calendar.getInstance().time)
+
+        var nextCourse: Pair<Calendar, Event>? = null
+        var weekTotalMins = 0
+
+        for ((cal, events) in currentDays) {
+            for (ev in events) {
+                weekTotalMins += maxOf(0, diffMinutes(ev.debut, ev.fin))
+                if (nextCourse == null && ev.debut > nowStr) {
+                    nextCourse = Pair(cal, ev)
+                }
+            }
+        }
+
+        val idx = selectedDayIdx.coerceIn(0, currentDays.lastIndex)
+        val dayEvents = currentDays[idx].second
+        val dayMins = dayEvents.sumOf { maxOf(0, diffMinutes(it.debut, it.fin)) }
+
+        dayHoursValTv.text = if (dayMins > 0) formatDuration(dayMins) else "0h (Libre)"
+        weekHoursValTv.text = "Semaine : ${formatDuration(weekTotalMins)}"
+
+        if (nextCourse != null) {
+            val (cal, ev) = nextCourse
+            val dayLbl = SimpleDateFormat("EEE d", Locale.FRENCH).format(cal.time).replace(".", "")
+            val startStr = ev.debut.substring(11, 16)
+            nextCourseTitleTv.text = ev.titre
+            nextCourseMetaTv.text = "$dayLbl à $startStr" + if (ev.room.isNotEmpty()) " • ${ev.room}" else ""
+        } else {
+            nextCourseTitleTv.text = "Aucun cours à venir"
+            nextCourseMetaTv.text = "Sur cette semaine"
+        }
     }
 
     private fun renderDayStrip(days: List<Pair<Calendar, List<Event>>>) {
@@ -412,6 +573,7 @@ class MainActivity : Activity() {
                     selectedDayIdx = idx
                     renderDayStrip(currentDays.ifEmpty { days })
                     renderSelectedDay()
+                    updatePlanningInsights()
                 }
             }
 
@@ -523,14 +685,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#2E2E34"))
         }
         val label = TextView(this).apply {
-            val txt = if (minutes >= 60) {
-                val h = minutes / 60
-                val m = minutes % 60
-                if (m == 0) "${h}h pause" else "${h}h${String.format("%02d", m)} pause"
-            } else {
-                "$minutes min pause"
-            }
-            text = txt
+            text = "${formatDuration(minutes)} pause"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 11f
             setPadding(dp(10), 0, dp(10), 0)
@@ -664,7 +819,7 @@ class MainActivity : Activity() {
 
     private class AuthException : Exception()
 
-    private fun fetchDay(startIso: String): List<Event> {
+    private fun fetchRange(startIso: String, durationDays: Int): List<Event> {
         val conn = URL("$base/Calendar/LoadEvents").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
@@ -674,7 +829,7 @@ class MainActivity : Activity() {
         conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
         conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01")
         CookieManager.getInstance().getCookie(base)?.let { conn.setRequestProperty("Cookie", it) }
-        val body = "start=" + URLEncoder.encode(startIso, "UTF-8") + "&duration=1"
+        val body = "start=" + URLEncoder.encode(startIso, "UTF-8") + "&duration=$durationDays"
         conn.outputStream.use { it.write(body.toByteArray()) }
         val text = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
             .bufferedReader().use { it.readText() }.trim()
@@ -683,6 +838,8 @@ class MainActivity : Activity() {
         val out = ArrayList<Event>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
+            val debut = o.getString("Debut")
+            val fin = o.getString("Fin")
             val lines = o.optString("Planification")
                 .replace("\r", "")
                 .replace(Regex("<br\\s*/?>"), "\n")
@@ -693,9 +850,9 @@ class MainActivity : Activity() {
             val room = lines.getOrNull(2)?.replace(Regex("\\s*\\(.*\\)"), "") ?: ""
             val details = lines.drop(1).joinToString("\n")
             val color = try { Color.parseColor(o.optString("BorderColor", "#E11D5A")) } catch (_: Exception) { Color.parseColor("#E11D5A") }
-            out.add(Event(o.getString("Debut"), o.getString("Fin"), titre, teacher, room, details, color))
+            out.add(Event(debut, fin, debut.substring(0, 10), titre, teacher, room, details, color))
         }
-        return out.sortedBy { it.debut }
+        return out
     }
 
     // ================= NOTES =================
@@ -723,11 +880,7 @@ class MainActivity : Activity() {
                 runOnUiThread { renderNotes(ues) }
             } catch (e: AuthException) {
                 runOnUiThread {
-                    afterLogin = { showNotes() }
-                    loginTried = false
-                    notes.visibility = View.GONE
-                    web.visibility = View.VISIBLE
-                    web.loadUrl("$base/Calendar")
+                    triggerReconnect { showNotes() }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -807,17 +960,37 @@ class MainActivity : Activity() {
     private fun renderNotes(ues: List<Ue>) {
         notesList.removeAllViews()
 
-        notesList.addView(TextView(this).apply {
+        val topNotesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        topNotesRow.addView(TextView(this).apply {
             text = "Notes"
             setTextColor(Color.parseColor("#111827"))
             textSize = 30f
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(14))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        topNotesRow.addView(TextView(this).apply {
+            text = "Actualiser"
+            setTextColor(Color.parseColor("#111827"))
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#E5E7EB"))
+            }
+            setOnClickListener { showNotes() }
+        })
+        notesList.addView(topNotesRow)
 
         val allCourses = ues.flatMap { it.courses }
         val gradedCourses = allCourses.filter { it.grades.isNotEmpty() }
-        val numericAvgs = gradedCourses.mapNotNull { parseGrade(it.avg) }
+        val numericPairs = gradedCourses.mapNotNull { c -> parseGrade(c.avg)?.let { Pair(c.name, it) } }
+        val numericAvgs = numericPairs.map { it.second }
         val globalAvg = if (numericAvgs.isNotEmpty()) numericAvgs.average() else 0.0
         val passedCount = numericAvgs.count { it >= 10.0 }
         val passRatio = if (allCourses.isNotEmpty()) passedCount.toFloat() / allCourses.size else 0f
@@ -828,7 +1001,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(22), dp(20), dp(22))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(18)
+                bottomMargin = dp(14)
             }
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#0A2A7A"))
@@ -896,6 +1069,52 @@ class MainActivity : Activity() {
         summaryCard.addView(ringContainer)
         summaryCard.addView(statsCol)
         notesList.addView(summaryCard)
+
+        // ---- 3 cartes d'analyse rapide (Point fort, À surveiller, Évaluations)
+        val sortedByAvg = numericPairs.sortedByDescending { it.second }
+        val bestStr = sortedByAvg.firstOrNull()?.let { String.format(Locale.FRANCE, "%.1f • %s", it.second, it.first) } ?: "—"
+        val worstStr = sortedByAvg.lastOrNull()?.let { String.format(Locale.FRANCE, "%.1f • %s", it.second, it.first) } ?: "—"
+        val totalEval = gradedCourses.sumOf { it.grades.size }
+        val evalStr = "$totalEval note${if (totalEval > 1) "s" else ""}"
+
+        val insightsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        fun makeInsightCard(label: String, value: String, marginRight: Int): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = marginRight
+                }
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = dp(12).toFloat()
+                }
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    setTextColor(Color.parseColor("#6B7280"))
+                    textSize = 10f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = value
+                    setTextColor(Color.parseColor("#111827"))
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(4), 0, 0)
+                })
+            }
+        }
+        insightsRow.addView(makeInsightCard("Point fort", bestStr, dp(6)))
+        insightsRow.addView(makeInsightCard("À surveiller", worstStr, dp(6)))
+        insightsRow.addView(makeInsightCard("Évaluations", evalStr, 0))
+        notesList.addView(insightsRow)
 
         var any = false
         for (ue in ues) {
@@ -1044,31 +1263,76 @@ class MainActivity : Activity() {
     }
 
     private fun askEmail() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        container.addView(TextView(this).apply {
+            text = "Enregistré automatiquement. Dès que ta session expire, l'application se reconnecte toute seule avec cette adresse."
+            textSize = 13f
+            setTextColor(Color.parseColor("#4B5563"))
+            setPadding(0, 0, 0, dp(12))
+        })
         val input = EditText(this).apply {
             hint = "prenom.nom@..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             setText(prefs().getString("email", ""))
         }
+        container.addView(input)
+
+        val existingEmail = prefs().getString("email", null)
         AlertDialog.Builder(this)
             .setTitle("Ton e-mail d'école")
-            .setView(input)
-            .setCancelable(false)
-            .setPositiveButton("OK") { _, _ ->
-                prefs().edit().putString("email", input.text.toString().trim()).apply()
-                loginTried = false
-                showPlanning()
+            .setView(container)
+            .setCancelable(!existingEmail.isNullOrBlank())
+            .setPositiveButton("Enregistrer") { _, _ ->
+                val mail = input.text.toString().trim()
+                if (mail.isNotEmpty()) {
+                    prefs().edit().putString("email", mail).apply()
+                    resetAutoLoginAttempts()
+                    // Si c'est un changement d'adresse ou qu'aucune session n'est active, on lance la connexion auto
+                    if (existingEmail != mail) {
+                        triggerReconnect { showPlanning() }
+                    } else {
+                        showPlanning()
+                    }
+                }
+            }
+            .setNeutralButton("Reconnecter") { _, _ ->
+                val mail = input.text.toString().trim()
+                if (mail.isNotEmpty()) {
+                    prefs().edit().putString("email", mail).apply()
+                    triggerReconnect { showPlanning() }
+                }
+            }
+            .apply {
+                if (!existingEmail.isNullOrBlank()) {
+                    setNegativeButton("Fermer", null)
+                }
             }
             .show()
     }
 
     private fun autoLoginJs(email: String): String = """
         (function() {
-          var e = document.querySelector('input[type=email], input[name*=mail i], input[id*=mail i], input[type=text]');
-          if (!e) return;
-          e.value = ${JSONObject.quote(email)};
-          e.dispatchEvent(new Event('input', {bubbles: true}));
-          e.dispatchEvent(new Event('change', {bubbles: true}));
-          var b = document.querySelector('button[type=submit], input[type=submit], button');
-          if (b) b.click(); else if (e.form) e.form.submit();
+          var emailVal = ${JSONObject.quote(email)};
+          var attempts = 0;
+          function tryFill() {
+            var e = document.querySelector('input[type=email], input[name*=mail i], input[id*=mail i], input[name*=login i], input[type=text]');
+            if (!e) {
+              if (++attempts < 25) setTimeout(tryFill, 200);
+              return;
+            }
+            e.focus();
+            e.value = emailVal;
+            e.dispatchEvent(new Event('input', {bubbles: true}));
+            e.dispatchEvent(new Event('change', {bubbles: true}));
+            var b = document.querySelector('button[type=submit], input[type=submit], form button');
+            setTimeout(function() {
+              if (b) b.click(); else if (e.form) e.form.submit();
+            }, 120);
+          }
+          tryFill();
         })();
     """.trimIndent()
 
