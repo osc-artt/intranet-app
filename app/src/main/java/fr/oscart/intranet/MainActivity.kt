@@ -19,10 +19,8 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -114,7 +112,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // ---- Vue Planning (Style Dark Maquette 1)
+        // ---- Vue Planning (Style Dark)
         planning = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0D0D0F"))
@@ -167,7 +165,6 @@ class MainActivity : Activity() {
         titleRow.addView(todayChip)
         headerBox.addView(titleRow)
 
-        // Barre mois + chevrons < Mois >
         val monthNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -197,7 +194,6 @@ class MainActivity : Activity() {
         monthNav.addView(navArrow("›", 1))
         headerBox.addView(monthNav)
 
-        // Bandeau des jours (07 LU, 08 MA, 09 ME...)
         dayStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -215,7 +211,7 @@ class MainActivity : Activity() {
         planning.addView(headerBox)
         planning.addView(scroll)
 
-        // ---- Vue Notes (Style Clair + Carte Bleu Marine Maquette 2)
+        // ---- Vue Notes (Style Clair + Carte Bleu Marine)
         notes = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F5F4F0"))
@@ -285,7 +281,7 @@ class MainActivity : Activity() {
 
     private fun defaultTodayIndex(): Int {
         val dow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
-        val idx = (dow + 5) % 7 // Mon=0 .. Sun=6
+        val idx = (dow + 5) % 7
         return if (idx in 0..5) idx else 0
     }
 
@@ -332,7 +328,6 @@ class MainActivity : Activity() {
         val monthFmt = SimpleDateFormat("MMMM yyyy", Locale.FRENCH)
         monthLabel.text = monthFmt.format(monday.time).replaceFirstChar { it.uppercase() }
 
-        // Afficher immédiatement la bande de jours
         val placeholderDays = (0..5).map { i ->
             val d = monday.clone() as Calendar
             d.add(Calendar.DAY_OF_MONTH, i)
@@ -375,8 +370,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     list.removeAllViews()
                     list.addView(TextView(this).apply {
-                        text = "Impossible de charger le planning (réseau de l'école ?)
-${e.message}"
+                        text = "Impossible de charger le planning (réseau de l'école ?)\n${e.message}"
                         setTextColor(Color.parseColor("#F87171"))
                         setPadding(dp(8), dp(16), dp(8), dp(8))
                     })
@@ -438,7 +432,6 @@ ${e.message}"
                 setTextColor(if (isSelected) Color.parseColor("#3F3F46") else Color.parseColor("#71717A"))
             })
 
-            // Petit point indicateur si des cours existent ce jour-là
             val dot = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(4), dp(4)).apply { topMargin = dp(4) }
                 background = GradientDrawable().apply {
@@ -554,7 +547,6 @@ ${e.message}"
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
-        // Colonne horaire gauche (09:00 --- | --- 11:00)
         val timeCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -586,7 +578,6 @@ ${e.message}"
             gravity = Gravity.CENTER
         })
 
-        // Carte cours sombre
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -597,7 +588,6 @@ ${e.message}"
             clipToOutline = true
         }
 
-        // Barre verte/accent en haut de la carte
         card.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5))
             setBackgroundColor(if (isFirst) Color.parseColor("#22C55E") else e.color)
@@ -642,7 +632,6 @@ ${e.message}"
             })
         }
 
-        // Bouton rose framboise pleine largeur ("Détails salle" / action)
         val actionBtn = TextView(this).apply {
             text = if (e.room.isNotEmpty()) "Salle : ${e.room}" else "Détails du cours"
             setTextColor(Color.WHITE)
@@ -660,8 +649,7 @@ ${e.message}"
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle(e.titre)
-                    .setMessage("Horaire : $startStr – $endStr
-${e.details}")
+                    .setMessage("Horaire : $startStr – $endStr\n${e.details}")
                     .setPositiveButton("Fermer", null)
                     .show()
             }
@@ -696,30 +684,27 @@ ${e.details}")
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val lines = o.optString("Planification")
-                .replace("", "")
-                .replace(Regex("<br\s*/?>"), "
-")
+                .replace("\r", "")
+                .replace(Regex("<br\\s*/?>"), "\n")
                 .replace(Regex("<[^>]+>"), "")
-                .split("
-").map { it.trim() }.filter { it.isNotEmpty() }
-            val titre = (lines.firstOrNull() ?: o.optString("Type")).replace(Regex("\s*\(\)\s*$"), "")
+                .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+            val titre = (lines.firstOrNull() ?: o.optString("Type")).replace(Regex("\\s*\\(\\)\\s*$"), "")
             val teacher = lines.getOrNull(1) ?: ""
-            val room = lines.getOrNull(2)?.replace(Regex("\s*\(.*\)"), "") ?: ""
-            val details = lines.drop(1).joinToString("
-")
+            val room = lines.getOrNull(2)?.replace(Regex("\\s*\\(.*\\)"), "") ?: ""
+            val details = lines.drop(1).joinToString("\n")
             val color = try { Color.parseColor(o.optString("BorderColor", "#E11D5A")) } catch (_: Exception) { Color.parseColor("#E11D5A") }
             out.add(Event(o.getString("Debut"), o.getString("Fin"), titre, teacher, room, details, color))
         }
         return out.sortedBy { it.debut }
     }
 
-    // ================= NOTES (Style Maquette 2) =================
+    // ================= NOTES =================
     private class Grade(val note: String, val label: String, val weight: String)
     private class Course(val name: String, val avg: String?, val grades: List<Grade>)
     private class Ue(val title: String, val courses: List<Course>)
 
     private fun clean(s: String): String =
-        Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\s+"), " ").trim()
+        Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
 
     private fun showNotes() {
         web.visibility = View.GONE
@@ -748,8 +733,7 @@ ${e.details}")
                 runOnUiThread {
                     notesList.removeAllViews()
                     notesList.addView(TextView(this).apply {
-                        text = "Impossible de charger les notes (réseau de l'école ?)
-${e.message}"
+                        text = "Impossible de charger les notes (réseau de l'école ?)\n${e.message}"
                         setTextColor(Color.parseColor("#DC2626"))
                         setPadding(dp(8), dp(16), dp(8), dp(8))
                     })
@@ -778,7 +762,7 @@ ${e.message}"
             for (p in seg.split("<strong>").drop(1)) {
                 val close = p.indexOf("</strong>")
                 if (close < 0) continue
-                val name = clean(p.substring(0, close)).replace(Regex("^C\d+-\d+\s*-\s*"), "")
+                val name = clean(p.substring(0, close)).replace(Regex("^C\\d+-\\d+\\s*-\\s*"), "")
                 val rest = p.substring(close)
                 val avg = avgRe.find(rest.substringBefore("panel-body"))?.groupValues?.get(1)?.trim()
                 val grades = gradeRe.findAll(rest).map { g ->
@@ -787,8 +771,8 @@ ${e.message}"
                 courses.add(Course(name, avg, grades))
             }
             val title = clean(m.groupValues[1])
-                .replace(Regex("^Unit.*?Enseignement\s*"), "UE ")
-                .replace(Regex("\s*\(\d{2}/\d{2}/\d{4}.*\)$"), "")
+                .replace(Regex("^Unit.*?Enseignement\\s*"), "UE ")
+                .replace(Regex("\\s*\\(\\d{2}/\\d{2}/\\d{4}.*\\)$"), "")
             out.add(Ue(title, courses))
         }
         return out
@@ -823,7 +807,6 @@ ${e.message}"
     private fun renderNotes(ues: List<Ue>) {
         notesList.removeAllViews()
 
-        // Titre "Notes" grand format
         notesList.addView(TextView(this).apply {
             text = "Notes"
             setTextColor(Color.parseColor("#111827"))
@@ -832,7 +815,6 @@ ${e.message}"
             setPadding(0, 0, 0, dp(14))
         })
 
-        // Calcul moyenne globale et taux de validation
         val allCourses = ues.flatMap { it.courses }
         val gradedCourses = allCourses.filter { it.grades.isNotEmpty() }
         val numericAvgs = gradedCourses.mapNotNull { parseGrade(it.avg) }
@@ -841,7 +823,6 @@ ${e.message}"
         val passRatio = if (allCourses.isNotEmpty()) passedCount.toFloat() / allCourses.size else 0f
         val passPercent = (passRatio * 100).toInt()
 
-        // Carte récapitulative Bleu Marine (comme Maquette 2)
         val summaryCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -922,7 +903,6 @@ ${e.message}"
             if (graded.isEmpty()) continue
             any = true
 
-            // Pilule noire pour le titre d'UE (inspirée des onglets de Maquette 2)
             notesList.addView(TextView(this).apply {
                 text = ue.title
                 setTextColor(Color.WHITE)
@@ -971,7 +951,6 @@ ${e.message}"
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Badge carré bleu arrondi à gauche (comme 6,4 / 6,3 dans Maquette 2)
         val rawAvg = c.avg?.substringBefore("/")?.trim() ?: "—"
         val numVal = parseGrade(c.avg)
         val badgeColor = when {
@@ -1029,7 +1008,6 @@ ${e.message}"
         headerRow.addView(chevron)
         card.addView(headerRow)
 
-        // Détails dépliables des sous-notes
         val detailsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
